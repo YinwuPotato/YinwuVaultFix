@@ -1,13 +1,19 @@
 # YinwuVaultFix · 试炼宝库重复开启
 
-[下载 1.2.0 版](https://github.com/YinwuPotato/YinwuVaultFix/releases/latest) · Canvas 26.3 · [LGPL-3.0](LICENSE)
+[下载 1.2.1 版](https://github.com/YinwuPotato/YinwuVaultFix/releases/latest) · Canvas 26.4.1 · [LGPL-3.0](LICENSE)
 
 允许玩家使用新钥匙再次开启同一座普通或不祥宝库。插件会清理已获奖玩家记录，保留原有钥匙消耗与宝库战利品表。还可修复存档回滚造成的异常冷却，并按需增加不祥试炼刷怪笼的奖励。
+
+## 1.2.1 更新
+
+- 各区域可同时更新宝库待清理标记。清扫按时间戳删除过期记录，避免删掉刚更新的标记。
+- 超过 60 秒的标记失效，产出阶段仍只记录标记。清扫间隔为 30 秒，减少连续点击时重复遍历全部记录的开销。
+- 同一日志键在 30 秒内最多输出一次。关闭调试或触发限流时，跳过详细调试信息的计算。
 
 ## 1. 安装
 
 1. 备份世界并停服，移出旧版 JAR。
-2. 将 `yinwu-vaultfix-1.2.0.jar` 放进 Canvas 后端的 `plugins/` 并重启。
+2. 将 `yinwu-vaultfix-1.2.1.jar` 放进 Canvas 后端的 `plugins/` 并重启。
 3. 配置文件位于 `plugins/YinwuVaultFix/config.yml`。默认开放给全服，限制范围时需设置 `permission` 并检查权限插件中的实际授权。
 
 ## 2. 插件怎么做的
@@ -26,7 +32,7 @@ ACTIVE ──插钥匙成功──→ EJECTING ──玩家拿走奖励──→
 |---|---|---|
 | 右键宝库（`PlayerInteractEvent`） | `ACTIVE` 或 **`INACTIVE`** | 清除符合权限条件的获奖记录；`auto-unfreeze` 开启时顺带解冻 |
 | 右键宝库 | `EJECTING` / `UNLOCKING` | **只记「待清理」标记，绝不动数据** |
-| 状态变化（`VaultChangeStateEvent`） | 新状态离开产出态 | 执行之前记下的「待清理」 |
+| 状态变化（`VaultChangeStateEvent`） | 新状态离开产出态 | 仅处理 60 秒内记下的「待清理」标记 |
 | 状态变化 | `ACTIVE → INACTIVE` | `keep-active` 为 true 时**取消**这次转变（只拦这一种） |
 | 区块加载（`ChunkLoadEvent`） | — | `auto-unfreeze` 开启时解冻该区块内的宝库与试炼刷怪笼 |
 
@@ -44,7 +50,7 @@ ACTIVE ──插钥匙成功──→ EJECTING ──玩家拿走奖励──→
 
 ## 3. 不祥试炼刷怪笼额外奖励
 
-`1.2.0` 可在玩家喝下不祥之瓶时记录等级，刷怪笼进入发放奖励阶段后按参与人数和配置倍率计算额外奖励。此功能默认关闭，使用 Canvas 内部接口，独立于宝库重复开启功能。
+从 `1.2.0` 起，可在玩家喝下不祥之瓶时记录等级，刷怪笼进入发放奖励阶段后按参与人数和配置倍率计算额外奖励。此功能默认关闭，使用 Canvas 内部接口，独立于宝库重复开启功能。
 
 - `spawner-reward-multiplier.enabled` 控制是否启动额外奖励监听。
 - `spawner-reward-multiplier.by-level` 默认值为 `[1, 2, 2, 2, 3]`。当前实现用瓶子等级直接作为数组下标，索引 0 预留，越界使用最后一档。因此默认表在启用后，I 至 III 级对应 2 倍，IV 与 V 级对应 3 倍。未记录等级时按 1 倍处理。
@@ -107,14 +113,14 @@ ACTIVE ──插钥匙成功──→ EJECTING ──玩家拿走奖励──→
 
 ## 从源码构建
 
-使用 JDK 25，在项目根目录打开 Windows 命令提示符。示例中 `D:\Minecraft\Van` 是已启动过的 Canvas 服务端目录，需包含 `libraries` 和 `versions`。请将路径替换为自己的目录。
+使用 JDK 25，在项目根目录打开 Windows 命令提示符。示例中 `%USERPROFILE%\Minecraft\Van` 是已启动过的 Canvas 服务端目录，需包含 `libraries` 和 `versions`。请将路径替换为自己的目录。
 
 ```bat
-set "YINWU_SERVER_ROOT=D:\Minecraft"
+set "YINWU_SERVER_ROOT=%USERPROFILE%\Minecraft"
 build-javac.bat
 ```
 
-构建脚本读取 Canvas API、服务端 JAR 和依赖库，使用 `javac --release 21` 编译，生成 `yinwu-vaultfix-1.2.0.jar`。请使用与目标服务端匹配的依赖版本。
+构建脚本读取 Canvas API、服务端 JAR 和依赖库，使用 `javac --release 21` 编译，生成 `yinwu-vaultfix-1.2.1.jar`。请使用与目标服务端匹配的依赖版本。
 
 ## 许可证
 

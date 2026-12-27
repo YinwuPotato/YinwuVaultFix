@@ -21,12 +21,13 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 /**
  * YinwuVaultFix —— 让试炼宝库（trial vault）的「开过就不再给你开」玩家黑名单失效。
@@ -63,7 +64,7 @@ import java.util.UUID;
  *       （因为 {@code resolveItemsToEject} 返回空 → 原版直接 return 且不扣钥匙）。</li>
  * </ol>
  *
- * <p>宝库逻辑：纯 Bukkit/Paper API，只挂事件、不使用调度器，Folia 下天然线程安全。
+ * <p>宝库数据在各自区域线程处理，跨区域共享的待清理标记和日志限流使用并发映射。
  * 刷怪笼倍率（{@link SpawnerRewardBooster}）：读刷怪笼方块实体状态并调用公开的
  * {@code TrialSpawner#ejectReward}，扫描跑在玩家自己的区域线程上。
  */
@@ -75,21 +76,18 @@ public final class VaultFixPlugin extends JavaPlugin implements Listener {
     private static final long DEBUG_THROTTLE_MS = 30_000L;
 
     // ---- config.yml ----
-    private boolean normalVaults = true;
-    private boolean ominousVaults = true;
-    private boolean keepActive = true;
-    private boolean autoUnfreeze = true;
-    private long unfreezeThreshold = 37200L;
-    private String permission = "";
-    private boolean debug = false;
+    private volatile boolean normalVaults = true;
+    private volatile boolean ominousVaults = true;
+    private volatile boolean keepActive = true;
+    private volatile boolean autoUnfreeze = true;
+    private volatile long unfreezeThreshold = 37200L;
+    private volatile String permission = "";
+    private volatile boolean debug = false;
     private boolean spawnerMultiplierEnabled = true;
     private int[] spawnerMultiplierByLevel = {1, 2, 2, 2, 3};
     private SpawnerRewardBooster spawnerBooster;
 
-    /** 宝库坐标 → 记下「待清理」的时刻。等它回到 ACTIVE 再清空全部黑名单。 */
-    private final Map<String, Long> pendingClear = new HashMap<>();
-    /** 日志限流：键 → 上次输出时刻。 */
-    private final Map<String, Long> lastLogAt = new HashMap<>();
+    private final EventTimes eventTimes = new EventTimes();
 
     @Override
     public void onEnable() {
@@ -111,8 +109,7 @@ public final class VaultFixPlugin extends JavaPlugin implements Listener {
 
     @Override
     public void onDisable() {
-        pendingClear.clear();
-        lastLogAt.clear();
+        eventTimes.clear();
         getLogger().info("[vaultfix] 已停用");
     }
 
@@ -180,7 +177,7 @@ public final class VaultFixPlugin extends JavaPlugin implements Listener {
         if (!appliesTo(block, player)) {
             return;
         }
-        sweepPending();
+        eventTimes.sweep(System.currentTimeMillis());
 
         org.bukkit.block.data.type.Vault.State state = vaultState(block);
         String key = key(block);
@@ -196,8 +193,8 @@ public final class VaultFixPlugin extends JavaPlugin implements Listener {
             }
             // 宝库空闲：现在清最安全，原版流程马上就能用上干净的黑名单。
             int removed = clearAllRewarded(block);
-            pendingClear.remove(key);
-            debugThrottled("click:" + key, player.getName() + " 点击 " + describe(block)
+            eventTimes.takePending(key, System.currentTimeMillis());
+            debugThrottled("click:" + key, () -> player.getName() + " 点击 " + describe(block)
                 + "：状态=" + state
                 + "，手持=" + player.getInventory().getItemInMainHand().getType()
                 + "，效果=" + describeEffects(player)
@@ -205,11 +202,11 @@ public final class VaultFixPlugin extends JavaPlugin implements Listener {
                 + "，清空全部黑名单 " + removed + " 人");
         } else if (state == org.bukkit.block.data.type.Vault.State.EJECTING || state == org.bukkit.block.data.type.Vault.State.UNLOCKING) {
             // ⚠ 产出中：绝不动数据（1.0.1 就是在这里出的问题）。
-            pendingClear.put(key, System.currentTimeMillis());
-            debugThrottled("defer:" + key, player.getName() + " 点击 " + describe(block)
+            eventTimes.defer(key, System.currentTimeMillis());
+            debugThrottled("defer:" + key, () -> player.getName() + " 点击 " + describe(block)
                     + "：状态=" + state + "（产出中）→ 记为待清理，等回到 ACTIVE 再清");
         } else {
-            debugThrottled("click:" + key, player.getName() + " 点击 " + describe(block)
+            debugThrottled("click:" + key, () -> player.getName() + " 点击 " + describe(block)
                     + "：状态=" + state + "，不处理（未知状态）");
         }
     }
@@ -248,17 +245,17 @@ public final class VaultFixPlugin extends JavaPlugin implements Listener {
                 && event.getCurrentState() == org.bukkit.block.data.type.Vault.State.ACTIVE
                 && event.getNewState() == org.bukkit.block.data.type.Vault.State.INACTIVE) {
             event.setCancelled(true);
-            debugThrottled("keep:" + key, describe(block) + " 拦下 "
+            debugThrottled("keep:" + key, () -> describe(block) + " 拦下 "
                     + event.getCurrentState() + "→" + event.getNewState() + "，保持可用");
         }
 
         // 产出结束（回到 ACTIVE）→ 执行之前记下的清理
         if (event.getNewState() != org.bukkit.block.data.type.Vault.State.EJECTING
                 && event.getNewState() != org.bukkit.block.data.type.Vault.State.UNLOCKING) {
-            Long since = pendingClear.remove(key);
+            Long since = eventTimes.takePending(key, System.currentTimeMillis());
             if (since != null) {
                 int removed = clearAllRewarded(block);
-                debugThrottled("done:" + key, describe(block) + " 产出结束（回到 ACTIVE）→ "
+                debugThrottled("done:" + key, () -> describe(block) + " 产出结束（回到 ACTIVE）→ "
                         + "执行待清理，清空全部黑名单 " + removed + " 人"
                         + "（标记建立于 " + ((System.currentTimeMillis() - since) / 1000) + " 秒前）");
             }
@@ -344,7 +341,7 @@ public final class VaultFixPlugin extends JavaPlugin implements Listener {
                     + "　下次状态更新：" + vault.getNextStateUpdateTime());
             // 直接 roll 一次：判断「表本身能不能出东西」——这是排查"点了没反应"的关键数据
             report.add("  试 roll 一次：" + tryRoll(vault, block));
-            report.add("  待清理标记：" + (pendingClear.containsKey(key(block)) ? "有（等待产出结束）" : "无"));
+            report.add("  待清理标记：" + (eventTimes.hasPending(key(block), System.currentTimeMillis()) ? "有（等待产出结束）" : "无"));
         }
 
         for (String line : report) {
@@ -447,13 +444,66 @@ public final class VaultFixPlugin extends JavaPlugin implements Listener {
         return online != null && online.hasPermission(permission);
     }
 
-    /** 丢弃超时的「待清理」标记（防止宝库一直没回到 ACTIVE 时永久挂着）。 */
-    private void sweepPending() {
-        if (pendingClear.isEmpty()) {
-            return;
+    /** 各个区块可能同时收到事件。清扫只回收旧记录，标记是否有效在消费时单独判断。 */
+    static final class EventTimes {
+        private final ConcurrentHashMap<String, Long> pendingClear = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<String, Long> lastLogAt = new ConcurrentHashMap<>();
+        private final AtomicLong nextSweepAt = new AtomicLong();
+
+        void defer(String key, long now) {
+            pendingClear.put(key, now);
         }
-        long now = System.currentTimeMillis();
-        pendingClear.entrySet().removeIf(e -> now - e.getValue() > PENDING_TTL_MS);
+
+        boolean hasPending(String key, long now) {
+            Long since = pendingClear.get(key);
+            return since != null && now - since <= PENDING_TTL_MS;
+        }
+
+        Long takePending(String key, long now) {
+            Long since = pendingClear.remove(key);
+            return since != null && now - since <= PENDING_TTL_MS ? since : null;
+        }
+
+        boolean allowLog(String key, long now) {
+            sweep(now);
+            while (true) {
+                Long last = lastLogAt.putIfAbsent(key, now);
+                if (last == null) {
+                    return true;
+                }
+                if (now - last < DEBUG_THROTTLE_MS) {
+                    return false;
+                }
+                if (lastLogAt.replace(key, last, now)) {
+                    return true;
+                }
+                // 清扫或其他区域刚刚更新了该键，按新值重新判定。
+            }
+        }
+
+        void sweep(long now) {
+            long next = nextSweepAt.get();
+            if (now < next || !nextSweepAt.compareAndSet(next, now + DEBUG_THROTTLE_MS)) {
+                return;
+            }
+            // 按观察到的时间戳条件删除，防止清扫误删其他区域刚更新的标记。
+            pendingClear.forEach((key, since) -> {
+                if (now - since > PENDING_TTL_MS) {
+                    pendingClear.remove(key, since);
+                }
+            });
+            lastLogAt.forEach((key, since) -> {
+                if (now - since >= DEBUG_THROTTLE_MS) {
+                    lastLogAt.remove(key, since);
+                }
+            });
+        }
+
+        void clear() {
+            pendingClear.clear();
+            lastLogAt.clear();
+            nextSweepAt.set(0L);
+        }
     }
 
     /**
@@ -597,28 +647,17 @@ public final class VaultFixPlugin extends JavaPlugin implements Listener {
         }
     }
     /** 只在 debug 打开时输出，且同一个键 30 秒内最多一条（避免每 tick 刷屏）。 */
-    private void debugThrottled(String key, String message) {
-        if (!debug) {
-            return;
+    private void debugThrottled(String key, Supplier<String> message) {
+        if (debug && eventTimes.allowLog(key, System.currentTimeMillis())) {
+            getLogger().info("[vaultfix] " + message.get());
         }
-        long now = System.currentTimeMillis();
-        Long last = lastLogAt.get(key);
-        if (last != null && now - last < DEBUG_THROTTLE_MS) {
-            return;
-        }
-        lastLogAt.put(key, now);
-        getLogger().info("[vaultfix] " + message);
     }
 
     /** 异常始终记录（限流），不再因为 debug=false 而完全静默。 */
     private void warnThrottled(String key, String message) {
-        long now = System.currentTimeMillis();
-        Long last = lastLogAt.get(key);
-        if (last != null && now - last < DEBUG_THROTTLE_MS) {
-            return;
+        if (eventTimes.allowLog(key, System.currentTimeMillis())) {
+            getLogger().warning(message);
         }
-        lastLogAt.put(key, now);
-        getLogger().warning(message);
     }
 
     private String key(Block block) {

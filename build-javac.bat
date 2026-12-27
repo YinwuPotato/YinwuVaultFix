@@ -3,10 +3,10 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 rem =====================================================================
-rem  YinwuVaultFix builder  (Canvas 26.3 / Folia fork, Java 25)
+rem  YinwuVaultFix builder  (Canvas 26.4.1 / Folia fork, Java 25)
 rem
 rem  用法：先指定服务器根目录，再运行本脚本
-rem      set "YINWU_SERVER_ROOT=D:\Minecraft"
+rem      set "YINWU_SERVER_ROOT=%USERPROFILE%\Minecraft"
 rem      build-javac.bat
 rem
 rem  自动化时加 set "YINWU_NO_PAUSE=1" 可跳过结尾的 pause。
@@ -14,11 +14,11 @@ rem
 rem  额外需要（除 API/服务端 jar 之外）：
 rem =====================================================================
 
-set "OUT_JAR=yinwu-vaultfix-1.2.0.jar"
+set "OUT_JAR=yinwu-vaultfix-1.2.1.jar"
 
 if not defined YINWU_SERVER_ROOT (
   echo [ERR] 请先指定服务器根目录，例如：
-  echo       set "YINWU_SERVER_ROOT=D:\Minecraft"
+  echo       set "YINWU_SERVER_ROOT=%USERPROFILE%\Minecraft"
   goto fail
 )
 set "SERVER_ROOT=%YINWU_SERVER_ROOT%"
@@ -57,8 +57,8 @@ if not defined SERVER_JAR (
 rem ---------- 2. javac（JDK 25；--release 21）----------
 set "JAVAC="
 if defined JAVA_HOME if exist "%JAVA_HOME%\bin\javac.exe" set "JAVAC=%JAVA_HOME%\bin\javac.exe"
-if not defined JAVAC for /d %%D in ("C:\Program Files\Eclipse Adoptium\jdk-25*") do if not defined JAVAC if exist "%%~fD\bin\javac.exe" set "JAVAC=%%~fD\bin\javac.exe"
-if not defined JAVAC if exist "C:\Program Files\Java\jdk-25\bin\javac.exe" set "JAVAC=C:\Program Files\Java\jdk-25\bin\javac.exe"
+if not defined JAVAC for /d %%D in ("%ProgramFiles%\Eclipse Adoptium\jdk-25*") do if not defined JAVAC if exist "%%~fD\bin\javac.exe" set "JAVAC=%%~fD\bin\javac.exe"
+if not defined JAVAC if exist "%ProgramFiles%\Java\jdk-25\bin\javac.exe" set "JAVAC=%ProgramFiles%\Java\jdk-25\bin\javac.exe"
 if not defined JAVAC where javac.exe >nul 2>nul && set "JAVAC=javac.exe"
 if not defined JAVAC (
   echo [ERR] 找不到 javac.exe，请装 JDK 25 或设置 JAVA_HOME
