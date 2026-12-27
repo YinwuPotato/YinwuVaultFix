@@ -63,8 +63,9 @@ import java.util.UUID;
  *       （因为 {@code resolveItemsToEject} 返回空 → 原版直接 return 且不扣钥匙）。</li>
  * </ol>
  *
- * <p>纯 Bukkit/Paper API（只用了 {@link LootTable} 的只读 roll 做诊断），不含 NMS、不做反射；
- * 只挂事件、不使用调度器，因此 Folia / Canvas 下天然线程安全（事件在方块所属 region 线程触发）。
+ * <p>宝库逻辑：纯 Bukkit/Paper API，只挂事件、不使用调度器，Folia 下天然线程安全。
+ * 刷怪笼倍率（{@link SpawnerRewardBooster}）：读刷怪笼方块实体状态并调用公开的
+ * {@code TrialSpawner#ejectReward}，扫描跑在玩家自己的区域线程上。
  */
 public final class VaultFixPlugin extends JavaPlugin implements Listener {
 
@@ -81,6 +82,9 @@ public final class VaultFixPlugin extends JavaPlugin implements Listener {
     private long unfreezeThreshold = 37200L;
     private String permission = "";
     private boolean debug = false;
+    private boolean spawnerMultiplierEnabled = true;
+    private int[] spawnerMultiplierByLevel = {1, 2, 2, 2, 3};
+    private SpawnerRewardBooster spawnerBooster;
 
     /** 宝库坐标 → 记下「待清理」的时刻。等它回到 ACTIVE 再清空全部黑名单。 */
     private final Map<String, Long> pendingClear = new HashMap<>();
@@ -92,12 +96,17 @@ public final class VaultFixPlugin extends JavaPlugin implements Listener {
         saveDefaultConfig();
         loadSettings();
         getServer().getPluginManager().registerEvents(this, this);
+        if (spawnerMultiplierEnabled) {
+            spawnerBooster = new SpawnerRewardBooster(this, true, spawnerMultiplierByLevel);
+            getServer().getPluginManager().registerEvents(spawnerBooster, this);
+        }
         getLogger().info("[vaultfix] 已启用：普通宝库=" + normalVaults
                 + "，不祥宝库=" + ominousVaults
                 + "，取消INACTIVE转变=" + keepActive
                 + "，生效权限=" + (permission.isEmpty() ? "（所有人）" : permission)
                 + "，清理方式=等产出结束后清空全部"
-                + "，自动解冻=" + autoUnfreeze + "，解冻阈值=" + unfreezeThreshold + " 刻");
+                + "，自动解冻=" + autoUnfreeze + "，解冻阈值=" + unfreezeThreshold + " 刻"
+                + "，不祥刷怪笼倍率=" + (spawnerMultiplierEnabled ? java.util.Arrays.toString(spawnerMultiplierByLevel) : "关闭"));
     }
 
     @Override
@@ -116,6 +125,8 @@ public final class VaultFixPlugin extends JavaPlugin implements Listener {
         unfreezeThreshold = getConfig().getLong("unfreeze-threshold-ticks", 37200L);
         permission = String.valueOf(getConfig().getString("permission", "")).trim();
         debug = getConfig().getBoolean("debug", false);
+        spawnerMultiplierEnabled = getConfig().getBoolean("spawner-reward-multiplier.enabled", false);
+        spawnerMultiplierByLevel = readMultiplierTable();
         if (getConfig().isSet("force-active-on-click")) {
             getLogger().warning("[vaultfix] 配置里的 force-active-on-click 已废弃（会导致"
                     + "「钥匙被消耗但宝库不给奖励」），现已忽略；请改用 keep-active。");
@@ -124,6 +135,19 @@ public final class VaultFixPlugin extends JavaPlugin implements Listener {
             getLogger().warning("[vaultfix] 配置里的 clear-on-state-change 已废弃（在产出过程中清名单会"
                     + "扰乱原版流程，导致之后再也开不出奖励）；现在固定为「等产出结束后清空全部」。");
         }
+    }
+
+    /** 读 spawner-reward-multiplier.by-level；缺省/非法时用 1,2,2,2,3。 */
+    private int[] readMultiplierTable() {
+        java.util.List<Integer> values = getConfig().getIntegerList("spawner-reward-multiplier.by-level");
+        if (values.isEmpty()) {
+            return new int[]{1, 2, 2, 2, 3};
+        }
+        int[] table = new int[values.size()];
+        for (int index = 0; index < values.size(); index++) {
+            table[index] = Math.max(1, values.get(index));
+        }
+        return table;
     }
 
     private String vaultTypes() {
@@ -218,12 +242,6 @@ public final class VaultFixPlugin extends JavaPlugin implements Listener {
         }
         String key = key(block);
 
-        // ★ 诊断：进入 EJECTING 就意味着【钥匙被接受了】（canEjectReward / isValidToInsert /
-        //   hasRewardedPlayer / resolveItemsToEject 四步全过）。没有这一行 = 插入被拒。
-        if (event.getNewState() == org.bukkit.block.data.type.Vault.State.EJECTING) {
-            getLogger().info("[vaultfix] " + describe(block)
-                    + " ★ 插入成功：状态进入 EJECTING（钥匙已被接受，开始产出战利品）");
-        }
         // 只拦「变成 INACTIVE」：宝库变暗是因为原版把已获奖玩家从 connectedPlayers 里排除。
         // 必须放行 ACTIVE→EJECTING→UNLOCKING→ACTIVE 这条正常产出循环，否则动画会卡死。
         if (keepActive

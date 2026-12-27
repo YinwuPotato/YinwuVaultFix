@@ -1,19 +1,20 @@
-# 构建产物（成品 jar 走 GitHub Release，不进仓库树）
+target/
 out/
 build/
+.gradle/
+.idea/
+.vscode/
 *.class
 *.jar
 *.log
-
-# IDE
-.idea/
 *.iml
-.vscode/
-
-# OS
+*.db
+*.db-*
+*.tmp
+*.stackdump
+dependency-reduced-pom.xml
+build-args.txt
+libs/
+libs-*/
 .DS_Store
 Thumbs.db
-
-### 构建/运行产物（统一补充）###
-dependency-reduced-pom.xml
-*.stackdump

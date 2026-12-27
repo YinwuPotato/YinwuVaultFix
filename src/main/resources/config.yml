@@ -27,3 +27,13 @@ permission: ""
 debug: false
 auto-unfreeze: true
 unfreeze-threshold-ticks: 37200
+# ---- 不祥试炼刷怪笼奖励倍率 ----
+# 原版：刷怪笼打完，对每个参与玩家各掉一份奖励。
+# 这里按"让它变成不祥的那个玩家"喝下的不祥之瓶等级（1-5）放大：
+#   额外奖励次数 = 参与玩家数 × (倍率 - 1)
+# 等级来源 = 玩家喝瓶子时瓶子物品的 ominous_bottle_amplifier 组件
+# （Trial Omen 固定 1 级，不能用来判断等级）。Trial Omen 消失后记录清零。
+spawner-reward-multiplier:
+  enabled: false
+  # 下标 1-5 对应瓶子等级；越界按最后一档
+  by-level: [1, 2, 2, 2, 3]
